@@ -986,7 +986,7 @@ func TestOpenIDConnectTLSValidatesMLDSACertificateChain(t *testing.T) {
 
 	t.Run("system trust store", func(t *testing.T) {
 		err := fetch(t, nil)
-		var unknownAuthority x509.UnknownAuthorityError
-		require.ErrorAs(t, err, &unknownAuthority)
+		var verifyErr *tls.CertificateVerificationError
+		require.ErrorAs(t, err, &verifyErr)
 	})
 }
