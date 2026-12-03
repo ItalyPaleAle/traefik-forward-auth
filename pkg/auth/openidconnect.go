@@ -3,13 +3,13 @@ package auth
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"net/http"
 	"net/url"
@@ -620,25 +620,37 @@ func validateAccessTokenHash(idTokenRaw []byte, idToken openid.Token, accessToke
 }
 
 // computeAtHash returns the OIDC Core 3.1.3.6 `at_hash` value for the given access_token under the specified JWS algorithm
-// The hash family is derived from the algorithm name: an unknown or unsupported algorithm returns an error rather than silently using a default
+// The digest for each algorithm follows the OpenID Connect Token Hash Algorithms guide
+// An unknown or unsupported algorithm returns an error rather than silently using a default
 func computeAtHash(alg string, accessToken string) (string, error) {
-	var h hash.Hash
+	data := []byte(accessToken)
+
+	var sum []byte
 	switch alg {
 	// SHA-256 family
 	case "RS256", "ES256", "PS256", "HS256":
-		h = sha256.New()
+		s := sha256.Sum256(data)
+		sum = s[:]
+
 	// SHA-384 family
 	case "RS384", "ES384", "PS384", "HS384":
-		h = sha512.New384()
-	// SHA-512 family — including EdDSA, which OIDC binds to SHA-512 for at_hash
+		s := sha512.Sum384(data)
+		sum = s[:]
+
+	// SHA-512 family
+	// The guide maps EdDSA to SHA-512 for Ed25519 keys and to SHAKE256 for Ed448 keys
+	// jwx can't verify Ed448 signatures without an extension, so an EdDSA token that passed verification was signed with an Ed25519 key
 	case "RS512", "ES512", "PS512", "HS512", "EdDSA":
-		h = sha512.New()
+		s := sha512.Sum512(data)
+		sum = s[:]
+
+	// ML-DSA doesn't name a hash function, so the guide assigns SHAKE256 with a fixed output length to all three parameter sets
+	case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87":
+		sum = sha3.SumSHAKE256(data, 64)
+
 	default:
 		return "", fmt.Errorf("unsupported alg %q for at_hash validation", alg)
 	}
-
-	h.Write([]byte(accessToken))
-	sum := h.Sum(nil)
 
 	// Take the left-most half of the digest
 	return base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2]), nil
