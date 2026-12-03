@@ -396,6 +396,55 @@ func TestOpenIDConnectAcceptsMissingAtHash(t *testing.T) {
 	assert.Equal(t, "sub-1", profile.ID)
 }
 
+// TestComputeAtHash checks at_hash values against vectors computed independently of this code
+// The SHA-256 vector is the example in OIDC Core Appendix A.4
+// The others hash the same access token with Python's hashlib, following the OpenID Connect Token Hash Algorithms guide
+func TestComputeAtHash(t *testing.T) {
+	// #nosec G101 - Example access token from OIDC Core Appendix A.4
+	const accessToken = "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y"
+	const (
+		sha256Half = "77QmUPtjPfzWtF2AnpK9RQ"
+		sha384Half = "jtAeDp945y1dDqU3nkIVGNZP1HjH_MFs"
+		sha512Half = "q7nS86GgvvFaZkzALLWqJYaJIKw2wCDAVfCAsm5CrBM"
+		// Left-most 32 bytes of SHAKE256 with 64 bytes of output
+		shake256Half = "W6Ie3EoycJT-JESJ2WSAWX7LRP3FuHvmvNycBMeL-Nk"
+	)
+
+	tests := map[string]string{
+		"RS256":     sha256Half,
+		"ES256":     sha256Half,
+		"PS256":     sha256Half,
+		"HS256":     sha256Half,
+		"RS384":     sha384Half,
+		"ES384":     sha384Half,
+		"PS384":     sha384Half,
+		"HS384":     sha384Half,
+		"RS512":     sha512Half,
+		"ES512":     sha512Half,
+		"PS512":     sha512Half,
+		"HS512":     sha512Half,
+		"EdDSA":     sha512Half,
+		"ML-DSA-44": shake256Half,
+		"ML-DSA-65": shake256Half,
+		"ML-DSA-87": shake256Half,
+	}
+	for alg, expected := range tests {
+		t.Run(alg, func(t *testing.T) {
+			got, err := computeAtHash(alg, accessToken)
+			require.NoError(t, err)
+			assert.Equal(t, expected, got)
+		})
+	}
+
+	// Algorithms without a defined hash must be rejected rather than fall back to a default
+	t.Run("unsupported algorithms", func(t *testing.T) {
+		for _, alg := range []string{"", "none", "ML-DSA", "ml-dsa-65", "SLH-DSA-SHAKE-128s"} {
+			_, err := computeAtHash(alg, accessToken)
+			require.Errorf(t, err, "alg %q", alg)
+		}
+	})
+}
+
 func TestFetchOIDCEndpoints(t *testing.T) {
 	ts := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -417,9 +466,10 @@ func TestFetchOIDCEndpoints(t *testing.T) {
 }
 
 // jwksTestServer is a mock JWKS endpoint that counts the requests it receives
+// It publishes all the keys it holds, as an IdP does while it rotates keys
 type jwksTestServer struct {
 	mu      sync.Mutex
-	key     *signingKey
+	keys    []*signingKey
 	fail    bool
 	fetches int
 }
@@ -437,15 +487,15 @@ func (s *jwksTestServer) client() *http.Client {
 					Body:       io.NopCloser(strings.NewReader("down")),
 				}, nil
 			}
-			return s.key.serveJWKS(), nil
+			return jwksResponse(s.keys...)
 		}),
 	}
 }
 
-func (s *jwksTestServer) set(key *signingKey, fail bool) {
+func (s *jwksTestServer) set(fail bool, keys ...*signingKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.key = key
+	s.keys = keys
 	s.fail = fail
 }
 
@@ -472,7 +522,7 @@ func allowForcedRefresh(f *jwksFetcher) {
 func TestJWKSFetcherRefreshesOnUnknownKeyID(t *testing.T) {
 	oldKey := newTestSigningKeyWithID(t, "old-key")
 	newKey := newTestSigningKeyWithID(t, "new-key")
-	srv := &jwksTestServer{key: oldKey}
+	srv := &jwksTestServer{keys: []*signingKey{oldKey}}
 	f := newTestJWKSFetcher(t, srv)
 
 	// The keys are fetched on first use
@@ -488,7 +538,7 @@ func TestJWKSFetcherRefreshesOnUnknownKeyID(t *testing.T) {
 	assert.Equal(t, 1, srv.count())
 
 	// The IdP rotates its keys
-	srv.set(newKey, false)
+	srv.set(false, newKey)
 
 	// Right after the first fetch, an unknown key doesn't cause another fetch, so tokens with made-up key IDs can't make us hammer the IdP
 	set, err = f.Get(t.Context(), "new-key")
@@ -515,7 +565,7 @@ func TestJWKSFetcherRefreshesOnUnknownKeyID(t *testing.T) {
 // TestJWKSFetcherFailures verifies that fetch failures are retried at most once per interval, and that the last keys fetched successfully keep being used
 func TestJWKSFetcherFailures(t *testing.T) {
 	key := newTestSigningKeyWithID(t, "key-1")
-	srv := &jwksTestServer{key: key, fail: true}
+	srv := &jwksTestServer{keys: []*signingKey{key}, fail: true}
 	f := newTestJWKSFetcher(t, srv)
 
 	// The first fetch fails
@@ -529,7 +579,7 @@ func TestJWKSFetcherFailures(t *testing.T) {
 	assert.Equal(t, 1, srv.count())
 
 	// After the interval, the IdP has recovered and the keys are fetched
-	srv.set(key, false)
+	srv.set(false, key)
 	allowForcedRefresh(f)
 	set, err := f.Get(t.Context(), "key-1")
 	require.NoError(t, err)
@@ -538,7 +588,7 @@ func TestJWKSFetcherFailures(t *testing.T) {
 	assert.Equal(t, 2, srv.count())
 
 	// The IdP fails again: a refresh for an unknown key fails, but the keys we already have are still returned
-	srv.set(key, true)
+	srv.set(true, key)
 	allowForcedRefresh(f)
 	set, err = f.Get(t.Context(), "other-key")
 	require.NoError(t, err)

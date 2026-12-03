@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha3"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -16,6 +20,8 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/stretchr/testify/require"
+
+	"github.com/italypaleale/traefik-forward-auth/pkg/utils/testpki"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -41,10 +47,12 @@ func buildUnsignedJWT(claims map[string]any) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".", nil
 }
 
-// signingKey is a generated ECDSA P-256 keypair plus its public JWK published as a one-key JWKS
+// signingKey is a generated key pair plus its public JWK published as a one-key JWKS
 type signingKey struct {
-	priv    *ecdsa.PrivateKey
+	priv    crypto.Signer
+	alg     jwa.SignatureAlgorithm
 	kid     string
+	pub     jwk.Key
 	jwksRaw []byte
 }
 
@@ -61,10 +69,26 @@ func newTestSigningKeyWithID(t *testing.T, kid string) *signingKey {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
+	return newSigningKeyFromSigner(t, kid, priv, jwa.ES256())
+}
+
+// newTestMLDSASigningKey generates an ML-DSA key pair with the given parameter set
+// Its public key is published as an AKP JWK, which is how IdPs publish ML-DSA keys
+func newTestMLDSASigningKey(t *testing.T, kid string, params mldsa.Parameters) *signingKey {
+	t.Helper()
+	alg, ok := jwa.LookupSignatureAlgorithm(params.String())
+	require.True(t, ok, "jwx doesn't know the algorithm %s", params)
+
+	return newSigningKeyFromSigner(t, kid, testpki.NewMLDSAKey(t, params), alg)
+}
+
+func newSigningKeyFromSigner(t *testing.T, kid string, priv crypto.Signer, alg jwa.SignatureAlgorithm) *signingKey {
+	t.Helper()
+
 	pub, err := jwk.Import[jwk.Key](priv.Public())
 	require.NoError(t, err)
 	require.NoError(t, pub.Set(jwk.KeyIDKey, kid))
-	require.NoError(t, pub.Set(jwk.AlgorithmKey, "ES256"))
+	require.NoError(t, pub.Set(jwk.AlgorithmKey, alg.String()))
 	require.NoError(t, pub.Set(jwk.KeyUsageKey, "sig"))
 
 	set := jwk.NewSet()
@@ -72,10 +96,10 @@ func newTestSigningKeyWithID(t *testing.T, kid string) *signingKey {
 	raw, err := json.Marshal(set)
 	require.NoError(t, err)
 
-	return &signingKey{priv: priv, kid: kid, jwksRaw: raw}
+	return &signingKey{priv: priv, alg: alg, kid: kid, pub: pub, jwksRaw: raw}
 }
 
-// SignClaims signs the given claims as an ES256 JWT with the test key
+// SignClaims signs the given claims as a JWT with the test key, using the key's algorithm
 func (s *signingKey) SignClaims(t *testing.T, claims map[string]any) string {
 	t.Helper()
 	tok := jwt.New()
@@ -85,7 +109,7 @@ func (s *signingKey) SignClaims(t *testing.T, claims map[string]any) string {
 	priv, err := jwk.Import[jwk.Key](s.priv)
 	require.NoError(t, err)
 	require.NoError(t, priv.Set(jwk.KeyIDKey, s.kid))
-	signed, err := jwt.Sign(tok, jwt.WithKey(jwa.ES256(), priv))
+	signed, err := jwt.Sign(tok, jwt.WithKey(s.alg, priv))
 	require.NoError(t, err)
 	return string(signed)
 }
@@ -115,9 +139,39 @@ func (s *signingKey) serveJWKS() *http.Response {
 	}
 }
 
+// jwksResponse returns an http.Response that delivers a JWKS with the public keys of all the given signing keys
+// It returns an error rather than failing the test because the JWKS cache calls it from its own goroutine
+func jwksResponse(keys ...*signingKey) (*http.Response, error) {
+	set := jwk.NewSet()
+	for _, k := range keys {
+		err := set.AddKey(k.pub)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	raw, err := json.Marshal(set)
+	if err != nil {
+		return nil, err
+	}
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(raw)),
+	}, nil
+}
+
 // computeTestAtHashES256 is the test-side mirror of computeAtHash for ES256 access tokens
 // Tests use it to embed a valid at_hash claim into their signed ID tokens
 func computeTestAtHashES256(accessToken string) string {
 	sum := sha256.Sum256([]byte(accessToken))
 	return base64.RawURLEncoding.EncodeToString(sum[:16])
+}
+
+// computeTestAtHashMLDSA is the test-side mirror of computeAtHash for ML-DSA access tokens
+// TestComputeAtHash checks the production code against a vector computed independently
+func computeTestAtHashMLDSA(accessToken string) string {
+	sum := sha3.SumSHAKE256([]byte(accessToken), 64)
+	return base64.RawURLEncoding.EncodeToString(sum[:32])
 }

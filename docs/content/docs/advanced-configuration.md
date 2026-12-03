@@ -241,6 +241,8 @@ If the certificates are updated on disk, Traefik Forward Auth automatically relo
 
 > Note: you can enable TLS in Traefik Forward Auth without configuring mTLS for authenticating Traefik. In this case, set `tlsClientAuth` to `false`, but nonetheless mount the server certificates in the Traefik Forward Auth containers. When configuring Traefik, do not include client certificates.
 
+> The CA, server, and client certificates can use post-quantum ML-DSA keys (`ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`), with private keys in PKCS#8 PEM format. ML-DSA requires TLS 1.3, and Traefik must support ML-DSA certificates too: check that your Traefik release is built with Go 1.27 or later before switching to them.
+
 ## Container health checks
 
 ### Health checks with Docker and Podman

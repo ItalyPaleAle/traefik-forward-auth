@@ -20,6 +20,13 @@ The OpenID Connect provider supports additional configuration options that can b
 - [`tlsCACertificatePEM`](/advanced/all-configuration-options#config-opt-portals.$.providers.$-openidconnect-portals-$-providers-$-openidconnect-tlscacertificatepem): PEM-encoded CA certificate used when communicating with the Identity Provider.
 - [`tlsCACertificatepath`](/advanced/all-configuration-options#config-opt-portals.$.providers.$-openidconnect-portals-$-providers-$-openidconnect-tlscacertificatepath): Path to a file containing the PEM-encoded CA certificate used when communicating with the Identity Provider.
 
+## Post-quantum signatures (ML-DSA)
+
+Traefik Forward Auth accepts ML-DSA credentials from Identity Providers that offer them, alongside the algorithms they already use:
+
+- **ID tokens:** ID tokens signed with `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87` are verified using the `AKP` keys the Identity Provider publishes in its JWKS. The issuer, audience, and expiration checks are the same as for other algorithms. If the token includes an `at_hash` claim, it's validated using SHAKE256, as specified by the [OpenID Connect Token Hash Algorithms](https://openid.net/specs/openid-connect-token-hash-algorithms-1_0.html) guide. During a key rollover, tokens signed with any key in the JWKS are accepted, so the Identity Provider can publish an ML-DSA key next to its existing one.
+- **TLS certificates:** Traefik Forward Auth validates ML-DSA certificate chains when connecting to the Identity Provider. ML-DSA is only defined for TLS 1.3, so the Identity Provider must support it. If the chain doesn't lead to a CA in the system trust store, set `tlsCACertificatePEM` or `tlsCACertificatePath`.
+
 ## Full configuration example
 
 The following is a complete `tfa-config.yaml` example using a generic OpenID Connect provider.
