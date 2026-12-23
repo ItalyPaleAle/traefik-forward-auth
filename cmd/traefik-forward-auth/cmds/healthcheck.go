@@ -69,7 +69,7 @@ func runHealthcheck(args []string) int {
 					MinVersion: tls.VersionTLS12,
 				}
 			}
-			transport.TLSClientConfig.InsecureSkipVerify = true
+			transport.TLSClientConfig.InsecureSkipVerify = true //nolint:gosec
 			client.Transport = transport
 
 			flags.Endpoint = "https://localhost:" + strconv.Itoa(cfg.Server.Port)

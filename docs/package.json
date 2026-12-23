@@ -6,8 +6,7 @@
     "dev": "hugo server",
     "build": "hugo --gc --minify --cleanDestinationDir"
   },
-  "dependencies": {},
   "devDependencies": {
-    "@types/node": "24.12.2"
+    "@types/node": "26.6.12"
   }
 }
